@@ -1,0 +1,28 @@
+kind = "web"
+previewPath = "/"
+title = "Alvori · Menú y compra"
+description = "Aplicación para personas de Montevideo que convierte presupuesto y preferencias en un plan de comidas y una lista de compra. Diseñada para incorporar búsqueda web de precios por tienda, sin una gran base de datos de productos."
+version = "1.0.0"
+id = "artifacts/simplia-comidas"
+router = "path"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 18430
+
+[services.development]
+run = "pnpm --filter @workspace/simplia-comidas run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/simplia-comidas", "run", "build" ]
+serve = "static"
+publicDir = "artifacts/simplia-comidas/dist/public"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/index.html"
+
+[services.env]
+PORT = "18430"
+BASE_PATH = "/"

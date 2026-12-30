@@ -1,0 +1,18 @@
+Alvori — exportación independiente
+
+Incluye frontend React/Vite, backend Express, cliente y contratos API,
+paquete Drizzle/PostgreSQL, scripts, pruebas, configuración y documentación.
+También incluye un Worker Cloudflare mínimo para GET /api/healthz.
+
+Excluye .git, node_modules, compilaciones, cachés, .local, .agents,
+archivos adjuntos del chat y archivos .env reales.
+
+Requisitos: Node.js 24 y pnpm 10. Instalar con:
+pnpm install --frozen-lockfile
+
+La app actual no necesita secretos ni PostgreSQL para funcionar. No hay tablas
+ni migraciones de Alvori. La búsqueda web de precios todavía no está conectada;
+el Worker solo implementa la ruta de salud.
+
+El nombre técnico interno del paquete conserva simplia-comidas para mantener
+compatibles los comandos existentes; el nombre visible es Alvori.
