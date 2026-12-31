@@ -14,6 +14,10 @@ import {
   buildShoppingList, estimateDailyNutrition, formatIngredientForPeople,
   generateWeeklyPlan, type Recipe, type ShoppingItem,
 } from '@/lib/meal-planning';
+import { shoppingItemsToRequirements } from '@/lib/pricing-engine';
+import {
+  emptyLookup, formatObservedAt, formatPackage, formatPrice, lookupStorePrices, type PriceLookup,
+} from '@/lib/store-prices';
 
 const queryClient = new QueryClient();
 
@@ -132,6 +136,31 @@ function Home() {
   const customStoreValid = prefs.store !== 'Otra tienda' || (prefs.customStoreName.trim().length >= 2 && isOfficialHttpsUrl(prefs.storeUrl));
   const shoppingItems = useMemo(() => buildShoppingList(weeklyPlan, prefs.people), [weeklyPlan, prefs.people]);
   const progress = shoppingItems.length ? Math.round((shoppingChecked.length / shoppingItems.length) * 100) : 0;
+  const [priceLookup, setPriceLookup] = useState<PriceLookup | null>(null);
+  const [priceLoading, setPriceLoading] = useState(false);
+
+  useEffect(() => {
+    if (!hasPlan || !prefs.store) {
+      setPriceLookup(null);
+      setPriceLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    const store = selectedStoreLabel(prefs);
+    setPriceLoading(true);
+    lookupStorePrices({
+      store,
+      budget: Number(prefs.budget) || 0,
+      requirements: shoppingItemsToRequirements(shoppingItems),
+      signal: controller.signal,
+    })
+      .then((lookup) => { if (!controller.signal.aborted) setPriceLookup(lookup); })
+      .catch(() => {
+        if (!controller.signal.aborted) setPriceLookup(emptyLookup(store, 'error', 'No pudimos leer el catálogo de la tienda en este momento.'));
+      })
+      .finally(() => { if (!controller.signal.aborted) setPriceLoading(false); });
+    return () => controller.abort();
+  }, [hasPlan, prefs.store, prefs.customStoreName, prefs.budget, shoppingItems]);
 
   useEffect(() => {
     try {
@@ -200,7 +229,7 @@ function Home() {
         {planNotice && (
           <div role="status" className="mt-4 flex items-start gap-3 rounded-xl border border-[#e7d4b4] bg-[#fff8e9] px-4 py-3 text-sm text-[#6f5e42]">
             <CircleHelp size={18} className="mt-0.5 shrink-0" />
-            <p className="flex-1">Alvori arma una propuesta orientativa con tus preferencias. La búsqueda de precios y disponibilidad verificados todavía no está conectada.</p>
+            <p className="flex-1">Alvori arma una propuesta orientativa con tus preferencias y lee los precios publicados en la web oficial de la tienda que elijas.</p>
             <button onClick={() => setPlanNotice(false)} aria-label="Cerrar aviso" data-testid="button-close-notice"><X size={16} /></button>
           </div>
         )}
@@ -210,6 +239,8 @@ function Home() {
             prefs={prefs}
             weeklyPlan={weeklyPlan}
             shoppingItems={shoppingItems}
+            priceLookup={priceLookup}
+            priceLoading={priceLoading}
             checked={shoppingChecked}
             progress={progress}
             checkedOnly={checkedOnly}
@@ -231,7 +262,7 @@ function Home() {
                 <p className="mt-2 max-w-[640px] text-sm leading-6 text-[#69796e]">Elegí el supermercado, el presupuesto y las preferencias de alimentación. Alvori organiza las recetas y los ingredientes que necesitás para esa semana.</p>
               </div>
               <span className="mono-label inline-flex w-fit items-center gap-2 rounded-full border border-[#e8cdb9] bg-[#fbf1df] px-3 py-2 text-[10px] font-bold uppercase tracking-[.04em] text-[#9a654d]">
-                <span className="h-2 w-2 rounded-full bg-[#d87857]" /> Precios web no conectados
+                <span className="h-2 w-2 rounded-full bg-[#d87857]" /> Precios publicados en línea
               </span>
             </div>
 
@@ -281,7 +312,7 @@ function Home() {
                     <span className="mb-2 block text-sm font-semibold text-[#3f5548]">Web oficial del supermercado</span>
                     <input type="url" value={prefs.storeUrl} onChange={(event) => update('storeUrl', event.target.value)} placeholder="https://www.ejemplo.com.uy" className="h-11 w-full rounded-xl border border-[#dcded1] bg-[#fcfbf6] px-3 text-sm text-[#304c3d] outline-none focus:border-[#65836b]" data-testid="input-custom-store-url" />
                   </label>
-                  <p className="text-xs leading-5 text-[#7b887e] sm:col-span-2">Ingresá una dirección HTTPS. No abrimos ni consultamos ese sitio todavía; la búsqueda web sigue pendiente.</p>
+                  <p className="text-xs leading-5 text-[#7b887e] sm:col-span-2">Ingresá una dirección HTTPS. Consultamos precios automáticamente solo en las cinco cadenas; para otra tienda la lista queda sin precios.</p>
                 </div>}
 
                 {currentStep === 1 && <div className="grid gap-5 sm:grid-cols-2">
@@ -295,7 +326,7 @@ function Home() {
                   </label>
                   <div><span className="mb-2 block text-sm font-semibold text-[#3f5548]">Personas</span><Stepper value={prefs.people} min={1} max={12} onChange={(value) => update('people', value)} label="personas" testId="people" /></div>
                   <div><span className="mb-2 block text-sm font-semibold text-[#3f5548]">Días a planificar</span><Stepper value={prefs.days} min={1} max={7} onChange={(value) => update('days', value)} label="días" testId="days" /></div>
-                  <div className="rounded-xl border border-[#eee7d6] bg-[#fbf7ea] px-4 py-3 text-xs leading-5 text-[#7f7357] sm:col-span-2"><strong>Importante:</strong> todavía no podemos verificar precios ni disponibilidad. No vamos a mostrar una estimación como si fuera el total real del súper.</div>
+                  <div className="rounded-xl border border-[#eee7d6] bg-[#fbf7ea] px-4 py-3 text-xs leading-5 text-[#7f7357] sm:col-span-2"><strong>Importante:</strong> al armar el plan leemos los precios que publica la web de la tienda. Si un producto no aparece, lo indicamos en vez de estimarlo.</div>
                 </div>}
 
                 {currentStep === 2 && <div className="space-y-6">
@@ -354,9 +385,9 @@ function Home() {
                   </div>
                 </div>
                 <div className="rounded-[20px] border border-[#e8cdb9] bg-[#fbf1df] p-5">
-                  <div className="mono-label text-[10px] font-bold uppercase tracking-[.05em] text-[#9a654d]">Búsqueda sin conectar</div>
-                  <p className="serif mt-2 text-[20px] leading-tight text-[#314c3d]">El presupuesto no está verificado.</p>
-                  <p className="mt-2 text-xs leading-5 text-[#756b5b]">Por ahora no podemos confirmar precios ni disponibilidad en supermercados de Montevideo.</p>
+                  <div className="mono-label text-[10px] font-bold uppercase tracking-[.05em] text-[#9a654d]">Precios publicados</div>
+                  <p className="serif mt-2 text-[20px] leading-tight text-[#314c3d]">El total sale de la web de la tienda.</p>
+                  <p className="mt-2 text-xs leading-5 text-[#756b5b]">Leemos el precio publicado de cada producto y enlazamos su página oficial con la fecha de la consulta.</p>
                 </div>
                 <p className="px-1 text-[10px] leading-4 text-[#879185]">Tus preferencias y avances se guardan solo en este navegador; no se envían a una base de datos.</p>
               </aside>
@@ -395,29 +426,80 @@ function ChipGroup({ title, options, selected, onToggle, testPrefix }: { title: 
   );
 }
 
-function PriceAvailability() {
+function priceNotice(lookup: PriceLookup | null, loading: boolean, store: string): { tone: 'wait' | 'good' | 'warn' | 'bad'; text: string } {
+  if (loading) return { tone: 'wait', text: `Consultando los precios que ${store} publica en su web…` };
+  if (!lookup) return { tone: 'warn', text: 'Todavía no consultamos precios para esta tienda.' };
+  if (lookup.status !== 'ok') {
+    return { tone: 'bad', text: lookup.message ?? 'No pudimos leer los precios publicados de la tienda.' };
+  }
+  const quote = lookup.quote;
+  if (!quote) return { tone: 'bad', text: 'No pudimos leer los precios publicados de la tienda.' };
+  if (quote.complete) {
+    return { tone: 'good', text: `Precios publicados leídos de ${store} el ${formatObservedAt(lookup.observedAt)}. El total de caja incluye envases completos.` };
+  }
+  const total = quote.lines.length + quote.missingIngredients.length;
+  return {
+    tone: 'warn',
+    text: `Encontramos ${quote.lines.length} de ${total} ingredientes con precio publicado en ${store}. Sin datos completos no calculamos totales.`,
+  };
+}
+
+function PriceBanner({ lookup, loading, store }: { lookup: PriceLookup | null; loading: boolean; store: string }) {
+  const notice = priceNotice(lookup, loading, store);
+  const palette = notice.tone === 'good'
+    ? 'border-[#cfe0cc] bg-[#eef4ea] text-[#44634a]'
+    : notice.tone === 'wait'
+      ? 'border-[#d9ddd2] bg-[#f4f3ec] text-[#6b7a6d]'
+      : notice.tone === 'warn'
+        ? 'border-[#ecd9b7] bg-[#fff8e9] text-[#74674f]'
+        : 'border-[#f0cbbd] bg-[#fbebe4] text-[#8c4f3b]';
+  return (
+    <div role="status" className={`mb-5 flex items-start gap-3 rounded-2xl border px-4 py-3.5 text-[12px] leading-5 ${palette}`}>
+      <CircleHelp size={17} className="mt-0.5 shrink-0" />
+      <p>{notice.text}</p>
+    </div>
+  );
+}
+
+function PriceAvailability({ lookup, loading, store }: { lookup: PriceLookup | null; loading: boolean; store: string }) {
+  const quote = lookup?.quote ?? null;
+  const complete = Boolean(quote?.complete);
+  const missing = quote?.missingIngredients ?? [];
   return (
     <section className="mb-6 grid gap-3 sm:grid-cols-2" aria-label="Estado de precios">
       <div className="rounded-[17px] border border-[#e2e1d7] bg-[#f8f7f0] p-4">
         <span className="block text-[10px] font-bold uppercase tracking-[.1em] text-[#879185]">Valor de ingredientes consumidos</span>
-        <span className="serif mt-2 block text-[23px] text-[#3e5946]">No disponible</span>
+        <span className="serif mt-2 block text-[23px] text-[#3e5946]">
+          {complete && quote?.consumedTotal !== null && quote?.consumedTotal !== undefined ? formatPrice(quote.consumedTotal) : 'No disponible'}
+        </span>
         <span className="mt-1 block text-[11px] leading-4 text-[#7b887e]">Lo que se usa en las recetas del menú.</span>
       </div>
       <div className="rounded-[17px] border border-[#e8cdb9] bg-[#fbf1df] p-4">
         <span className="block text-[10px] font-bold uppercase tracking-[.1em] text-[#9a654d]">Total a pagar en caja</span>
-        <span className="serif mt-2 block text-[23px] text-[#76503e]">No disponible</span>
-        <span className="mt-1 block text-[11px] leading-4 text-[#756b5b]">Puede incluir envases completos y productos de despensa.</span>
+        <span className="serif mt-2 block text-[23px] text-[#76503e]">
+          {complete && quote?.checkoutTotal !== null && quote?.checkoutTotal !== undefined ? formatPrice(quote.checkoutTotal) : 'No disponible'}
+        </span>
+        <span className="mt-1 block text-[11px] leading-4 text-[#756b5b]">Incluye envases completos de cada producto encontrado.</span>
       </div>
-      <p className="text-[11px] leading-5 text-[#7c877d] sm:col-span-2">Ambas cifras requieren precios web actuales. No estimamos montos ni confirmamos que el presupuesto alcance.</p>
+      <p className="text-[11px] leading-5 text-[#7c877d] sm:col-span-2">
+        {loading
+          ? `Consultando el catálogo publicado por ${store}.`
+          : complete
+            ? `Precios publicados en ${store} el ${formatObservedAt(lookup?.observedAt ?? null)}. Cada producto de la lista enlaza a su página oficial.`
+            : missing.length
+              ? `Sin precio publicado en ${store}: ${missing.slice(0, 8).join(' · ')}${missing.length > 8 ? ` y ${missing.length - 8} más` : ''}. No estimamos esos montos.`
+              : 'Ambas cifras requieren precios publicados de la tienda. No estimamos montos ni confirmamos que el presupuesto alcance.'}
+      </p>
     </section>
   );
 }
 
 function PlanView({
-  prefs, weeklyPlan, shoppingItems, checked, progress, checkedOnly,
+  prefs, weeklyPlan, shoppingItems, checked, progress, checkedOnly, priceLookup, priceLoading,
   onToggleItem, onToggleCheckedOnly, onRecipeClick, onBack, onRegenerate,
 }: {
   prefs: Preferences; weeklyPlan: (Recipe | null)[][]; shoppingItems: ShoppingItem[]; checked: string[]; progress: number; checkedOnly: boolean;
+  priceLookup: PriceLookup | null; priceLoading: boolean;
   onToggleItem: (id: string) => void; onToggleCheckedOnly: () => void; onRecipeClick: (recipe: Recipe) => void; onBack: () => void; onRegenerate: () => void;
 }) {
   const [tab, setTab] = useState<'menu' | 'list'>('menu');
@@ -445,11 +527,8 @@ function PlanView({
         </div>
         <button onClick={onRegenerate} className="pressable inline-flex h-11 items-center justify-center gap-2 self-start rounded-xl border border-[#d9ddd2] bg-[#fbfaf5] px-4 text-sm font-semibold text-[#506657] hover:bg-[#eff1e9] sm:self-auto" data-testid="button-regenerate-plan"><RotateCcw size={15} /> Probar otro plan</button>
       </div>
-      <div role="status" className="mb-5 flex items-start gap-3 rounded-2xl border border-[#ecd9b7] bg-[#fff8e9] px-4 py-3.5 text-[12px] leading-5 text-[#74674f]">
-        <CircleHelp size={17} className="mt-0.5 shrink-0 text-[#b38242]" />
-        <p><strong className="font-semibold">Plan orientativo, no cotización.</strong> La búsqueda web sigue desconectada: el presupuesto que indicaste no fue verificado. No tenemos precios ni disponibilidad actual de supermercados.</p>
-      </div>
-      <PriceAvailability />
+      <PriceBanner lookup={priceLookup} loading={priceLoading} store={selectedStoreLabel(prefs) || 'la tienda'} />
+      <PriceAvailability lookup={priceLookup} loading={priceLoading} store={selectedStoreLabel(prefs) || 'la tienda'} />
       <div className="mb-5 flex items-center gap-1 border-b border-[#dcded2]">
         <button onClick={() => setTab('menu')} aria-pressed={tab === 'menu'} className={`relative flex items-center gap-2 px-4 py-3 text-sm font-semibold ${tab === 'menu' ? 'text-[#2e593f]' : 'text-[#89958a]'}`} data-testid="tab-week-menu"><Utensils size={16} /> Menú de la semana {tab === 'menu' && <span className="absolute inset-x-3 bottom-0 h-[2px] rounded-full bg-[#d77e5e]" />}</button>
         <button onClick={() => setTab('list')} aria-pressed={tab === 'list'} className={`relative flex items-center gap-2 px-4 py-3 text-sm font-semibold ${tab === 'list' ? 'text-[#2e593f]' : 'text-[#89958a]'}`} data-testid="tab-shopping-list"><ListChecks size={16} /> Lista de compras <span className="rounded-full bg-[#ebece3] px-2 py-0.5 text-[10px]">{shoppingItems.length - checked.length}</span>{tab === 'list' && <span className="absolute inset-x-3 bottom-0 h-[2px] rounded-full bg-[#d77e5e]" />}</button>
@@ -502,7 +581,7 @@ function PlanView({
           </aside>
         </div>
       ) : (
-        <ShoppingList items={visibleItems} checked={checked} progress={progress} total={shoppingItems.length} checkedOnly={checkedOnly} onToggle={onToggleItem} onToggleCheckedOnly={onToggleCheckedOnly} />
+        <ShoppingList items={visibleItems} checked={checked} progress={progress} total={shoppingItems.length} checkedOnly={checkedOnly} lookup={priceLookup} priceLoading={priceLoading} onToggle={onToggleItem} onToggleCheckedOnly={onToggleCheckedOnly} />
       )}
       <div className="mt-8 flex justify-center">
         <button onClick={onBack} className="inline-flex items-center gap-2 rounded-xl px-4 py-3 text-sm font-semibold text-[#617469] hover:bg-[#e9e9df]" data-testid="button-edit-preferences"><ArrowLeft size={15} /> Ajustar preferencias</button>
@@ -528,6 +607,21 @@ function RecipeTile({ recipe, mealLabel, onClick }: { recipe: Recipe; mealLabel:
   );
 }
 
+function PriceLine({ item, lookup, loading }: { item: ShoppingItem; lookup: PriceLookup | null; loading: boolean }) {
+  if (loading) return <p className="pl-9 pb-2 text-[11px] leading-4 text-[#98a096]">Buscando precio publicado…</p>;
+  if (!lookup || lookup.status !== 'ok') return null;
+  const line = lookup.linesByIngredient[item.id];
+  if (!line) return <p className="pl-9 pb-2 text-[11px] leading-4 text-[#a4805f]">Sin precio publicado en {lookup.store}</p>;
+  return (
+    <p className="pl-9 pb-2 text-[11px] leading-4 text-[#7b887e]">
+      <a href={line.productUrl} target="_blank" rel="noreferrer" className="font-semibold text-[#3f6b4d] underline decoration-[#c3d2c2] underline-offset-2 hover:text-[#254c3b]" data-testid={`link-product-${item.id.replaceAll(' ', '-')}`}>{line.productName}</a>
+      {' · '}{formatPrice(line.unitPrice)} ({formatPackage(line.packageQuantity, line.unit)})
+      {' · '}{line.packages} {line.packages === 1 ? 'envase' : 'envases'} = {formatPrice(line.checkoutCost)}
+      {' · '}{lookup.store}, {formatObservedAt(line.observedAt)}
+    </p>
+  );
+}
+
 function ShoppingSummary({ total, checked, progress, onOpen }: { total: number; checked: number; progress: number; onOpen: () => void }) {
   return <button onClick={onOpen} className="w-full rounded-[20px] bg-[#254c3b] p-5 text-left text-[#f5f0e4] transition hover:bg-[#2d5944]" data-testid="button-open-list-summary">
     <div className="flex items-center justify-between"><span className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-[.12em] text-[#d4ddcf]"><ShoppingBasket size={15} /> Tu lista</span><ArrowRight size={16} /></div>
@@ -537,7 +631,7 @@ function ShoppingSummary({ total, checked, progress, onOpen }: { total: number; 
   </button>;
 }
 
-function ShoppingList({ items, checked, progress, total, checkedOnly, onToggle, onToggleCheckedOnly }: { items: ShoppingItem[]; checked: string[]; progress: number; total: number; checkedOnly: boolean; onToggle: (id: string) => void; onToggleCheckedOnly: () => void }) {
+function ShoppingList({ items, checked, progress, total, checkedOnly, lookup, priceLoading, onToggle, onToggleCheckedOnly }: { items: ShoppingItem[]; checked: string[]; progress: number; total: number; checkedOnly: boolean; lookup: PriceLookup | null; priceLoading: boolean; onToggle: (id: string) => void; onToggleCheckedOnly: () => void }) {
   const sections = ['Verdulería', 'Almacén', 'Frescos y otros'].map((name) => ({
     name,
     items: items.filter((item) => item.category === name),
@@ -574,6 +668,7 @@ function ShoppingList({ items, checked, progress, total, checkedOnly, onToggle, 
                       <span aria-hidden="true" className={`grid h-[19px] w-[19px] shrink-0 place-items-center rounded-[6px] border ${isChecked ? 'border-[#527557] bg-[#527557] text-white' : 'border-[#bbc3b7] bg-[#fbfaf5]'}`}>{isChecked && <Check size={13} strokeWidth={2.8} />}</span>
                       <span className={`text-sm capitalize ${isChecked ? 'text-[#88958a] line-through' : 'text-[#526657]'}`}>{item.label}</span>
                     </label>
+                    <PriceLine item={item} lookup={lookup} loading={priceLoading} />
                   </li>;
                 })}
               </ul>
@@ -591,7 +686,7 @@ function ShoppingList({ items, checked, progress, total, checkedOnly, onToggle, 
         </div>
         <div className="rounded-[20px] border border-[#ecd9b7] bg-[#fff8e9] p-5 text-[#74674f]">
           <div className="flex items-center gap-2 text-[#9e7845]"><CircleHelp size={16} /><span className="text-[11px] font-bold uppercase tracking-[.11em]">Sobre esta lista</span></div>
-          <p className="mt-3 text-xs leading-5">Las cantidades son orientativas para las recetas. No incluye precios actuales ni confirma disponibilidad en ningún supermercado.</p>
+          <p className="mt-3 text-xs leading-5">Las cantidades son orientativas para las recetas. Los precios salen de la web oficial de la tienda elegida y pueden cambiar.</p>
         </div>
       </aside>
     </div>
