@@ -6,14 +6,17 @@
  * observation keeps the product name, the price, the store, the official
  * product URL it came from and the moment it was observed.
  *
- * Sources per store:
+ * Sources per store (checked against the live sites, 2027-01-02):
  *  - El Dorado: the store's public VTEX catalogue API (www.eldorado.com.uy).
- *  - Ta-Ta: the store's public VTEX search API for the `tatauy` account; the
- *    product URL always points at www.tata.com.uy.
- *  - Disco / Devoto: the store's server-rendered keyword search page to find
- *    product URLs, then the product page JSON-LD for the price.
- *  - Tienda Inglesa: its site answers behind a Cloudflare bot challenge, so no
- *    server-side request can read prices. Reported as unavailable, never faked.
+ *  - Ta-Ta: the public VTEX Intelligent Search API for the `tatauy` account.
+ *    That index only carries a small part of the catalogue, so most groceries
+ *    come back empty even though the site shows them in a browser session.
+ *  - Disco / Devoto: the store's server-rendered keyword search page, whose
+ *    product cards already carry the name, the price and the product link.
+ *  - Tienda Inglesa: every public page answers behind a Cloudflare bot
+ *    challenge (HTTP 403) and its `/api/*` endpoints answer 500 without a
+ *    documented contract, so no server-side request can read prices. Reported
+ *    as blocked, never faked and never bypassed.
  */
 
 export type PriceItemRequest = { key: string; name: string };
@@ -124,9 +127,9 @@ export function parsePackageSize(name: string): { quantity: number; unit: 'g' | 
 
   const multipack = new RegExp(`${number}\\s*x\\s*${number}\\s*(kg|gr?|gramos|ml|cc|l|lt|lts|litros?)(?![a-z])`).exec(text);
   if (multipack) {
-    const count = Number(multipack[1].replace(',', '.'));
-    const each = Number(multipack[2].replace(',', '.'));
-    const unit = multipack[3];
+    const count = Number(multipack[1]!.replace(',', '.'));
+    const each = Number(multipack[2]!.replace(',', '.'));
+    const unit = multipack[3]!;
     const total = count * each;
     if (/^k/.test(unit)) return { quantity: total * 1000, unit: 'g' };
     if (/^(g|gr|gramos)/.test(unit)) return { quantity: total, unit: 'g' };
@@ -136,14 +139,14 @@ export function parsePackageSize(name: string): { quantity: number; unit: 'g' | 
 
   const mass = new RegExp(`${number}\\s*(kg|kilos?|gr?|grs|gramos)(?![a-z])`).exec(text);
   if (mass) {
-    const value = Number(mass[1].replace(',', '.'));
-    return /^k/.test(mass[2]) ? { quantity: value * 1000, unit: 'g' } : { quantity: value, unit: 'g' };
+    const value = Number(mass[1]!.replace(',', '.'));
+    return /^k/.test(mass[2]!) ? { quantity: value * 1000, unit: 'g' } : { quantity: value, unit: 'g' };
   }
 
   const volume = new RegExp(`${number}\\s*(ml|cc|l|lt|lts|litros?)(?![a-z])`).exec(text);
   if (volume) {
-    const value = Number(volume[1].replace(',', '.'));
-    return /^(ml|cc)/.test(volume[2]) ? { quantity: value, unit: 'ml' } : { quantity: value * 1000, unit: 'ml' };
+    const value = Number(volume[1]!.replace(',', '.'));
+    return /^(ml|cc)/.test(volume[2]!) ? { quantity: value, unit: 'ml' } : { quantity: value * 1000, unit: 'ml' };
   }
 
   const count = new RegExp(`${number}\\s*(un|unidades?|u)(?![a-z])`).exec(text) ?? new RegExp(`x\\s*${number}(?![a-z])`).exec(text);
@@ -170,9 +173,26 @@ function matchesItem(productName: string, itemTokens: string[]): boolean {
   return firstHit >= 0 && firstHit <= 1;
 }
 
+/**
+ * Words that turn a product into a different one: "Cebolla Knorr deshidratada"
+ * is not the fresh onion a recipe needs, and "Ajo en polvo" is not garlic. A
+ * candidate carrying one of these is only accepted when the ingredient itself
+ * asks for it ("caldo de verduras" may match a broth).
+ */
+const processedMarkers = new Set([
+  'deshidratada', 'deshidratado', 'polvo', 'escama', 'sopa', 'caldo', 'condimento',
+  'galleta', 'snack', 'salsa', 'pure', 'conserva', 'jugo', 'bebida', 'premezcla',
+  'extracto', 'esencia', 'colorante', 'aromatizante', 'suplemento', 'capsula', 'infusion',
+]);
+
+export function isProcessedVariant(productName: string, itemTokens: string[]): boolean {
+  return tokensOf(productName).some((token) => processedMarkers.has(token) && !itemTokens.includes(token));
+}
+
 function rankCandidates(candidates: Candidate[], itemTokens: string[]): Candidate[] {
   return candidates
     .filter((candidate) => matchesItem(candidate.name, itemTokens))
+    .filter((candidate) => !isProcessedVariant(candidate.name, itemTokens))
     .map((candidate) => {
       const extra = tokensOf(candidate.name).filter((token) => !itemTokens.includes(token)).length;
       return { candidate, extra };
@@ -193,8 +213,9 @@ async function fetchText(url: string, accept: string, attempt = 0): Promise<stri
   });
   if (!response.ok) {
     // The store sites throttle bursts; one short retry keeps a single throttled
-    // request from turning into a "product not published" answer.
-    if (attempt < 2 && (response.status === 429 || response.status >= 500 || response.status === 403)) {
+    // request from turning into a "product not published" answer. A 403 is a
+    // deliberate block, so it is reported as is and never retried.
+    if (attempt < 2 && (response.status === 429 || response.status >= 500)) {
       await sleep(400 * (attempt + 1));
       return fetchText(url, accept, attempt + 1);
     }
@@ -232,93 +253,84 @@ function absoluteProductUrl(link: string, base: string): string {
 }
 
 async function vtexCandidates(source: StoreSource, term: string): Promise<Candidate[]> {
-  const url = `${source.base}/api/catalog_system/pub/products/search?ft=${encodeURIComponent(term)}&_from=0&_to=9`;
+  // A wider window (50 products) keeps the matching step from missing the real
+  // product when the catalogue search ranks accessories first.
+  const url = `${source.base}/api/catalog_system/pub/products/search?ft=${encodeURIComponent(term)}&_from=0&_to=49`;
   const payload = JSON.parse(await fetchText(url, 'application/json')) as unknown;
   return vtexCandidatesFromPayload(payload, (link) => absoluteProductUrl(link, source.base));
 }
 
 async function vtexIoSearchCandidates(source: StoreSource, term: string): Promise<Candidate[]> {
-  const url = `${source.base}/api/io/_v/api/intelligent-search/product_search/?query=${encodeURIComponent(term)}&count=10&locale=es-UY`;
+  const url = `${source.base}/api/io/_v/api/intelligent-search/product_search/?query=${encodeURIComponent(term)}&count=20&locale=es-UY`;
   const payload = JSON.parse(await fetchText(url, 'application/json')) as { products?: unknown[] };
-  return vtexCandidatesFromPayload(payload.products, (link) => `https://${source.officialHost}/${link.replace(/^\//, '')}/p`);
+  return vtexCandidatesFromPayload(payload.products, (link) => {
+    // Intelligent Search already returns the full slug, usually ending in "/p".
+    const slug = link.replace(/^\//, '').replace(/\/p$/, '');
+    return `https://${source.officialHost}/${slug}/p`;
+  });
 }
 
-function extractProductJsonLd(html: string): Record<string, unknown> | null {
-  const marker = '{"@context":"https://schema.org","@type":"Product"';
-  const start = html.indexOf(marker);
-  if (start < 0) return null;
-  let depth = 0;
-  for (let index = start; index < html.length; index += 1) {
-    const character = html[index];
-    if (character === '{') depth += 1;
-    else if (character === '}') {
-      depth -= 1;
-      if (depth === 0) {
-        try {
-          return JSON.parse(html.slice(start, index + 1)) as Record<string, unknown>;
-        } catch {
-          return null;
-        }
-      }
-    }
+function decodeEntities(value: string): string {
+  return value
+    .replace(/&#x([0-9a-f]+);/gi, (_match, hex: string) => String.fromCodePoint(Number.parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_match, dec: string) => String.fromCodePoint(Number(dec)))
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
+/**
+ * Prices on the Disco/Devoto listing come as "75", "35,00" or "1.990,00":
+ * a comma is the decimal separator and dots group thousands.
+ */
+export function parseGduPrice(raw: string): number | null {
+  const text = raw.replace(/[^\d.,]/g, '').trim();
+  if (!text) return null;
+  let normalized = text;
+  if (text.includes(',')) normalized = text.replace(/\./g, '').replace(',', '.');
+  else if (/^\d{1,3}(\.\d{3})+$/.test(text)) normalized = text.replace(/\./g, '');
+  const value = Number(normalized);
+  return Number.isFinite(value) && value > 0 ? value : null;
+}
+
+/**
+ * The Disco/Devoto keyword page renders its first twelve product cards with the
+ * name, the published price and the product link, so one request per term gives
+ * twelve candidates instead of a single product page.
+ */
+export function parseGduListing(html: string, base: string): Candidate[] {
+  const candidates: Candidate[] = [];
+  for (const block of html.split('<div class="product-item">').slice(1)) {
+    const link = /<h3>\s*<a[^>]*href="([^"]+)"[^>]*>([^<]+)<\/a>/.exec(block);
+    if (!link) continue;
+    const prices = [...block.matchAll(/<div class="price">[\s\S]*?<span class="mon">([^<]*)<\/span>\s*<span class="val">([^<]*)<\/span>/g)];
+    const lastPrice = prices[prices.length - 1];
+    const price = lastPrice ? parseGduPrice(lastPrice[2] ?? '') : null;
+    if (price === null) continue;
+    const href = link[1] ?? '';
+    candidates.push({
+      name: decodeEntities(link[2] ?? ''),
+      price,
+      // The listing only renders cards the store sells, and a card without a
+      // positive price is skipped above; per-branch stock is not claimed.
+      available: true,
+      productUrl: `${base}${href.startsWith('/') ? '' : '/'}${href}`,
+    });
   }
-  return null;
+  return candidates;
 }
 
-function gduCandidateFromPage(html: string, productUrl: string): Candidate | null {
-  const data = extractProductJsonLd(html);
-  if (!data) return null;
-  const offers = data.offers as { price?: unknown; availability?: unknown } | undefined;
-  const price = Number(offers?.price);
-  const name = String(data.name ?? '');
-  if (!name || !Number.isFinite(price) || price <= 0) return null;
-  return {
-    name,
-    price,
-    // These stores publish a price for every catalogued product and only
-    // resolve per-branch stock after a pickup store is chosen, so the published
-    // price is what we can honestly read: per-branch stock is not claimed.
-    available: price > 0,
-    productUrl,
-  };
+async function gduCandidates(source: StoreSource, term: string): Promise<Candidate[]> {
+  const url = `${source.base}/productos/keyword/${encodeURIComponent(term)}`;
+  return parseGduListing(await fetchText(url, 'text/html'), source.base);
 }
 
-const linkCache = new Map<string, { at: number; links: string[] }>();
-
-async function gduLinks(source: StoreSource, term: string): Promise<string[]> {
-  const key = `${source.label}:links:${normalize(term)}`;
-  const hit = linkCache.get(key);
-  if (hit && Date.now() - hit.at < cacheTtlMs) return hit.links;
-  const searchUrl = `${source.base}/productos/keyword/${encodeURIComponent(term)}`;
-  const html = await fetchText(searchUrl, 'text/html');
-  const links = [...new Set([...html.matchAll(/\/product\/[a-z0-9.\-_/]+/g)].map((match) => match[0]))].slice(0, 3);
-  linkCache.set(key, { at: Date.now(), links });
-  return links;
-}
-
-async function gduCandidates(source: StoreSource, term: string, itemTokens: string[]): Promise<Candidate[]> {
-  const links = await gduLinks(source, term);
-  const matches: Candidate[] = [];
-  // Read product pages one by one and stop as soon as the item is matched: the
-  // stores throttle bursts of page requests.
-  for (const link of links) {
-    try {
-      const candidate = gduCandidateFromPage(await fetchText(`${source.base}${link}`, 'text/html'), `${source.base}${link}`);
-      if (!candidate || !matchesItem(candidate.name, itemTokens)) continue;
-      matches.push(candidate);
-      if (matches.length >= 2) break;
-    } catch {
-      // Ignore a single unreadable product page.
-    }
-  }
-  return matches;
-}
-
-async function candidatesFor(source: StoreSource, term: string, itemTokens: string[]): Promise<Candidate[]> {
-  if (source.kind === 'gdu') return gduCandidates(source, term, itemTokens);
-  return cached(`${source.label}:${normalize(term)}`, () => (
-    source.kind === 'vtex' ? vtexCandidates(source, term) : vtexIoSearchCandidates(source, term)
-  ));
+async function candidatesFor(source: StoreSource, term: string): Promise<Candidate[]> {
+  return cached(`${source.label}:${normalize(term)}`, () => {
+    if (source.kind === 'gdu') return gduCandidates(source, term);
+    return source.kind === 'vtex' ? vtexCandidates(source, term) : vtexIoSearchCandidates(source, term);
+  });
 }
 
 async function mapLimit<T, R>(values: T[], limit: number, run: (value: T) => Promise<R>): Promise<R[]> {
@@ -334,6 +346,29 @@ async function mapLimit<T, R>(values: T[], limit: number, run: (value: T) => Pro
   await Promise.all(workers);
   return results;
 }
+
+/**
+ * Why a store could not quote the list. A product the store publishes but marks
+ * as out of stock is not quotable either, so it must not read as "priced".
+ */
+function missingMessage(source: StoreSource, products: PriceObservation[]): string | null {
+  if (products.some((product) => product.available)) return null;
+  if (source.kind === 'vtex-io') {
+    return 'La API pública de Ta-Ta devuelve muy pocos productos de su catálogo y los que coinciden figuran sin stock, así que no leemos sus precios.';
+  }
+  if (products.length) {
+    return `Los productos que ${source.label} publica para esta lista figuran sin stock ahora mismo, así que no los cotizamos.`;
+  }
+  return emptyMessage[source.kind];
+}
+
+const emptyMessage: Record<StoreSource['kind'], string> = {
+  vtex: 'No encontramos estos ingredientes en la búsqueda pública de la tienda.',
+  'vtex-io':
+    'La API pública de Ta-Ta respondió, pero su índice de búsqueda solo contiene una parte mínima del catálogo: devuelve vacío para la mayoría de los básicos. El sitio completo los carga únicamente en el navegador, así que no leemos esos precios.',
+  gdu: 'No encontramos estos ingredientes en la búsqueda pública de la tienda.',
+  blocked: 'La tienda bloquea las consultas automáticas, así que no podemos leer sus precios publicados.',
+};
 
 /**
  * Reads the published price of every requested item from one store.
@@ -356,25 +391,27 @@ export async function searchStorePrices(store: string, items: PriceItemRequest[]
     return {
       store,
       status: 'blocked',
-      message: 'La web de la tienda bloquea las consultas automáticas (protección anti-bots), así que no podemos leer sus precios publicados.',
+      message:
+        'Tienda Inglesa responde a las consultas automáticas con un desafío anti-bots (HTTP 403) en todas sus páginas públicas, y sus rutas /api devuelven error 500 sin un contrato público. No leemos sus precios ni intentamos evadir esa protección.',
       observedAt,
       products: [],
       notFound: items.map((item) => item.key),
     };
   }
 
-  // Disco and Devoto rate-limit bursts of product-page requests, so they are
-  // read two items at a time; the catalogue APIs tolerate more.
-  const perItem = await mapLimit(items, source.kind === 'gdu' ? 2 : 4, async (item) => {
+  // One keyword page per term is enough for Disco/Devoto; the catalogue APIs
+  // of El Dorado and Ta-Ta tolerate a bit more concurrency.
+  const perItem = await mapLimit(items, 4, async (item) => {
     const itemTokens = tokensOf(item.name);
-    // The store search is only a way to reach candidate pages: every candidate
-    // still has to contain all the item's words, so trying more terms widens
-    // recall without loosening the match.
-    const plural = /s$/i.test(item.name) ? [] : [`${item.name}s`];
-    const attempts = [...new Set([item.name, ...plural, ...itemTokens])].slice(0, source.kind === 'gdu' ? 3 : 4);
+    // The store search is only a way to reach candidate products: every
+    // candidate still has to contain all the item's words, so trying a second,
+    // broader term widens recall without loosening the match. Terms go without
+    // accents because the Disco/Devoto search treats "Azúcar" and "azucar"
+    // differently and only the unaccented form finds the product.
+    const attempts = [...new Set([normalize(item.name), itemTokens[0] ?? item.name])].filter(Boolean).slice(0, 2);
     for (const term of attempts) {
       try {
-        const ranked = rankCandidates(await candidatesFor(source, term, itemTokens), itemTokens);
+        const ranked = rankCandidates(await candidatesFor(source, term), itemTokens);
         const usable = ranked.filter((candidate) => parsePackageSize(candidate.name) !== null).slice(0, 3);
         if (usable.length) return { item, candidates: usable };
       } catch (error) {
@@ -412,11 +449,7 @@ export async function searchStorePrices(store: string, items: PriceItemRequest[]
   return {
     store: source.label,
     status: 'ok',
-    message: products.length
-      ? null
-      : source.kind === 'vtex-io'
-        ? 'La búsqueda pública de Ta-Ta no devolvió estos productos en este momento.'
-        : 'La tienda respondió pero no publica estos productos en su catálogo en línea.',
+    message: missingMessage(source, products),
     observedAt,
     products,
     notFound,

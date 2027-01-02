@@ -2,6 +2,13 @@ import {
   quoteVerifiedProducts, type LiveStoreProduct, type ShoppingRequirement, type VerifiedQuote,
 } from './pricing-engine';
 
+/**
+ * In the sandbox and in any single-origin deployment the price API answers on
+ * `/api` (the Vite dev server proxies it). Cloudflare Pages serves only static
+ * files, so a production build points at the Worker with VITE_API_BASE_URL.
+ */
+const apiBase = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, '');
+
 export const storeOfficialHosts: Record<string, string> = {
   'Ta-Ta': 'www.tata.com.uy',
   'Tienda Inglesa': 'www.tiendainglesa.com.uy',
@@ -53,7 +60,7 @@ export async function lookupStorePrices({
     return emptyLookup(store, 'unsupported', 'Todavía no tenemos un proveedor de precios para esa tienda.');
   }
 
-  const response = await fetch('/api/prices', {
+  const response = await fetch(`${apiBase}/api/prices`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({

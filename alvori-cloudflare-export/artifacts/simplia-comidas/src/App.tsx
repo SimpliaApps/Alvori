@@ -437,6 +437,9 @@ function priceNotice(lookup: PriceLookup | null, loading: boolean, store: string
   if (quote.complete) {
     return { tone: 'good', text: `Precios publicados leídos de ${store} el ${formatObservedAt(lookup.observedAt)}. El total de caja incluye envases completos.` };
   }
+  // When the store answers but matches nothing, the provider's own explanation of
+  // the obstacle (a partial index, for instance) is what the person needs to read.
+  if (!quote.lines.length && lookup.message) return { tone: 'warn', text: lookup.message };
   const total = quote.lines.length + quote.missingIngredients.length;
   return {
     tone: 'warn',

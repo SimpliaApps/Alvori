@@ -46,14 +46,24 @@ $env:PORT = "5000"
 pnpm --filter @workspace/api-server run dev
 ```
 
-El backend solo expone `GET /api/healthz`. La planificación actual se ejecuta
-en el navegador y no depende del backend ni de una base de datos.
+El backend expone `GET /api/healthz`, `GET /api/prices/stores` y
+`POST /api/prices`. La planificación del menú se ejecuta en el navegador; el
+backend solo lee los precios publicados por la tienda elegida
+(`artifacts/api-server/src/lib/price-provider.ts`) y no necesita base de datos.
+
+El frontend llama a `/api` en la misma origen. En desarrollo el servidor de Vite
+lo redirige al backend con `API_PROXY_TARGET` (por defecto
+`http://127.0.0.1:8787`); en producción se compila con `VITE_API_BASE_URL`
+apuntando al Worker. Ver [docs/despliegue-cloudflare.md](docs/despliegue-cloudflare.md).
 
 ## Comprobaciones
 
 ```sh
 pnpm run typecheck
-node --experimental-strip-types --test artifacts/simplia-comidas/src/lib/*.test.ts
+node --experimental-strip-types --test \
+  artifacts/simplia-comidas/src/lib/pricing-engine.test.ts \
+  artifacts/simplia-comidas/src/lib/meal-planning.test.ts \
+  artifacts/api-server/src/lib/price-provider.test.ts
 PORT=5173 BASE_PATH=/ pnpm --filter @workspace/simplia-comidas run build
 ```
 
@@ -66,9 +76,10 @@ Consulta [docs/despliegue-cloudflare.md](docs/despliegue-cloudflare.md) para
 compilar y publicar el frontend en Cloudflare Pages y desplegar el endpoint de
 salud en Cloudflare Workers.
 
-El endpoint Worker es una versión compatible con Cloudflare de la única ruta
-actual del servidor Express. No implementa búsqueda de supermercados ni
-cotización de precios. La búsqueda web en tiempo real no está conectada.
+El Worker de `cloudflare/api/` importa el mismo proveedor de precios que el
+servidor Express, así que expone `GET /api/healthz`, `GET /api/prices/stores` y
+`POST /api/prices`. Lo que no puede hacer es cotizar solo: el total y el
+presupuesto se calculan en el navegador con los precios que devuelve el Worker.
 
 ## Base de datos
 
