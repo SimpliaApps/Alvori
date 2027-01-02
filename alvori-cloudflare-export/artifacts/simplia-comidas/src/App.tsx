@@ -177,6 +177,7 @@ function Home() {
     setPriceLoading(true);
     lookupStorePrices({
       store,
+      storeUrl: prefs.storeUrl,
       budget: Number(prefs.budget) || 0,
       requirements: shoppingItemsToRequirements(shoppingItems),
       signal: controller.signal,
@@ -187,7 +188,7 @@ function Home() {
       })
       .finally(() => { if (!controller.signal.aborted) setPriceLoading(false); });
     return () => controller.abort();
-  }, [hasPlan, prefs.store, prefs.customStoreName, prefs.budget, shoppingItems]);
+  }, [hasPlan, prefs.store, prefs.customStoreName, prefs.storeUrl, prefs.budget, shoppingItems]);
 
   useEffect(() => {
     try {
@@ -339,7 +340,7 @@ function Home() {
                     <span className="mb-2 block text-sm font-semibold text-[#3f5548]">Web oficial del supermercado</span>
                     <input type="url" value={prefs.storeUrl} onChange={(event) => update('storeUrl', event.target.value)} placeholder="https://www.ejemplo.com.uy" className="h-11 w-full rounded-xl border border-[#dcded1] bg-[#fcfbf6] px-3 text-sm text-[#304c3d] outline-none focus:border-[#65836b]" data-testid="input-custom-store-url" />
                   </label>
-                  <p className="text-xs leading-5 text-[#7b887e] sm:col-span-2">Ingresá una dirección HTTPS. Consultamos precios automáticamente solo en las cinco cadenas; para otra tienda la lista queda sin precios.</p>
+                  <p className="text-xs leading-5 text-[#7b887e] sm:col-span-2">Ingresá la dirección HTTPS de la tienda. Leemos los precios que publica en su web igual que en las cadenas; si el sitio los muestra solo dentro del navegador o bloquea las consultas, te lo decimos en vez de estimarlos.</p>
                 </div>}
 
                 {currentStep === 1 && <div className="grid gap-5 sm:grid-cols-2">

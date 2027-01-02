@@ -27,11 +27,19 @@ de consulta.
 | Devoto | página de búsqueda pública (tarjetas con precio) | 33–34 con precio |
 | Ta-Ta | API de Intelligent Search (`tatauy`) | 0–2: su índice público solo tiene una parte mínima del catálogo |
 | Tienda Inglesa | — | 0: desafío anti-bots HTTP 403 en todas sus páginas públicas |
-| Otra tienda | — | sin proveedor: la lista queda sin precios |
+| Otra tienda (cualquier dirección HTTPS) | la propia web de la tienda: API de catálogo VTEX, API de búsqueda de Shopify, API de tienda de WooCommerce o los productos publicados como datos estructurados (JSON-LD) en su buscador | depende del sitio: se leen los precios que publica; si los dibuja solo en el navegador o bloquea las consultas, la lista lo dice y no se estima nada |
 
 No se estiman precios, no se evaden bloqueos y no se marca un artículo como
 disponible sin una respuesta reciente de la fuente oficial. Si falta un
 ingrediente, el total queda en **“No disponible”**.
+
+Para una tienda que no es una de las cadenas, el lector prueba en orden la API
+de catálogo VTEX, la API de búsqueda de Shopify, la API de tienda de
+WooCommerce y, por último, los productos publicados como datos estructurados
+(JSON-LD) en el buscador del sitio. La primera que responde queda recordada por
+host, así que el resto de la lista cuesta una consulta por ingrediente. La
+dirección la escribe la persona: solo se aceptan hosts HTTPS públicos (nunca
+`localhost`, IP privadas ni nombres internos).
 
 ## Orden de publicación
 

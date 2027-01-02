@@ -69,14 +69,15 @@ export default {
       } catch {
         return json({ error: "Cuerpo JSON inválido." }, 400);
       }
-      const payload = body as { store?: unknown; items?: unknown };
+      const payload = body as { store?: unknown; storeUrl?: unknown; items?: unknown };
       const store = typeof payload.store === "string" ? payload.store.trim() : "";
+      const storeUrl = typeof payload.storeUrl === "string" ? payload.storeUrl.trim() : "";
       const items = readItems(payload.items);
       if (!store || items.length === 0) {
         return json({ error: "Se requiere la tienda y al menos un producto de la lista." }, 400);
       }
       try {
-        return json(await searchStorePrices(store, items));
+        return json(await searchStorePrices(store, items, storeUrl || undefined));
       } catch {
         return json({
           store,

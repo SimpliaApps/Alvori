@@ -43,19 +43,32 @@ export function emptyLookup(store: string, status: PriceLookup['status'], messag
   return { store, status, message, observedAt: null, quote: null, linesByIngredient: {}, missing: [] };
 }
 
+/** Host of a store the person pasted; the chains keep their curated host. */
+function hostFromUrl(value: string | undefined): string | null {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' ? url.hostname : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Asks the server for the prices the selected store publishes today and turns
  * them into a quote. Totals only exist when every ingredient was matched.
+ * A store outside the chains is read from the address the person pasted.
  */
 export async function lookupStorePrices({
-  store, budget, requirements, signal,
+  store, storeUrl, budget, requirements, signal,
 }: {
   store: string;
+  storeUrl?: string;
   budget: number;
   requirements: ShoppingRequirement[];
   signal?: AbortSignal;
 }): Promise<PriceLookup> {
-  const officialHost = storeOfficialHosts[store];
+  const officialHost = storeOfficialHosts[store] ?? hostFromUrl(storeUrl);
   if (!officialHost) {
     return emptyLookup(store, 'unsupported', 'Todavía no tenemos un proveedor de precios para esa tienda.');
   }
@@ -65,6 +78,7 @@ export async function lookupStorePrices({
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
       store,
+      storeUrl,
       items: requirements.map((requirement) => ({ key: requirement.ingredientKey, name: requirement.name })),
     }),
     signal,

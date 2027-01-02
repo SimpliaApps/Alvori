@@ -17,6 +17,13 @@
  *    challenge (HTTP 403) and its `/api/*` endpoints answer 500 without a
  *    documented contract, so no server-side request can read prices. Reported
  *    as blocked, never faked and never bypassed.
+ *
+ * Any other store the person names is read by `genericCandidates`, which asks
+ * the site itself for the term: a VTEX catalogue API, a Shopify search API, a
+ * WooCommerce store API or the products published as JSON-LD on its search
+ * page. The chain connectors stay because they are tuned for their own markup.
+ * A site that only draws its prices in the browser, or that answers with a bot
+ * block, is reported as such — never estimated and never bypassed.
  */
 
 export type PriceItemRequest = { key: string; name: string };
@@ -52,7 +59,7 @@ type Candidate = {
 type StoreSource = {
   label: string;
   officialHost: string;
-  kind: 'vtex' | 'vtex-io' | 'gdu' | 'blocked';
+  kind: 'vtex' | 'vtex-io' | 'gdu' | 'blocked' | 'generic';
   base: string;
 };
 
@@ -181,7 +188,8 @@ function matchesItem(productName: string, itemTokens: string[]): boolean {
  */
 const processedMarkers = new Set([
   'deshidratada', 'deshidratado', 'polvo', 'escama', 'sopa', 'caldo', 'condimento',
-  'galleta', 'snack', 'salsa', 'pure', 'conserva', 'jugo', 'bebida', 'premezcla',
+  'galleta', 'galletita', 'snack', 'salsa', 'pure', 'conserva', 'jugo', 'bebida', 'premezcla',
+  'tostada', 'tostadita', 'rebozador', 'rebosador', 'inflado',
   'extracto', 'esencia', 'colorante', 'aromatizante', 'suplemento', 'capsula', 'infusion',
 ]);
 
@@ -326,11 +334,201 @@ async function gduCandidates(source: StoreSource, term: string): Promise<Candida
   return parseGduListing(await fetchText(url, 'text/html'), source.base);
 }
 
+/**
+ * Any store the person names, read from its own public catalogue. The first
+ * platform that answers is remembered per host, so only the first ingredient of
+ * a list pays for the detection and the rest cost one request each.
+ */
+type GenericPlatform = 'vtex' | 'shopify' | 'woocommerce' | 'json-ld';
+
+const genericPlatforms = new Map<string, { platform: GenericPlatform | null; attempts: number }>();
+
+/** After this many ingredients with no answer, the site is left alone. */
+const genericProbeLimit = 3;
+
+function absoluteUrl(value: string, base: string): string | null {
+  try {
+    const url = new URL(value, base);
+    if (url.protocol !== 'https:') return null;
+    return `${url.origin}${url.pathname}`;
+  } catch {
+    return null;
+  }
+}
+
+export function parseShopifySuggest(payload: unknown, base: string): Candidate[] {
+  const products = (payload as { resources?: { results?: { products?: unknown[] } } } | null)
+    ?.resources?.results?.products;
+  if (!Array.isArray(products)) return [];
+  return products.flatMap((product) => {
+    const entry = product as { title?: unknown; price?: unknown; url?: unknown; available?: unknown } | null;
+    const price = Number(entry?.price);
+    const url = typeof entry?.url === 'string' ? absoluteUrl(entry.url, base) : null;
+    if (typeof entry?.title !== 'string' || !url || !Number.isFinite(price) || price <= 0) return [];
+    return [{ name: decodeEntities(entry.title), price, available: entry.available !== false, productUrl: url }];
+  });
+}
+
+/** WooCommerce Store API prices arrive in minor units of the store currency. */
+export function parseWooCommerceProducts(payload: unknown, base: string): Candidate[] {
+  if (!Array.isArray(payload)) return [];
+  return payload.flatMap((product) => {
+    const entry = product as { name?: unknown; permalink?: unknown; is_in_stock?: unknown; prices?: { price?: unknown; currency_minor_unit?: unknown } } | null;
+    const minorUnit = Number(entry?.prices?.currency_minor_unit ?? 2);
+    const raw = Number(entry?.prices?.price);
+    const price = raw / 10 ** (Number.isFinite(minorUnit) ? minorUnit : 2);
+    const url = typeof entry?.permalink === 'string' ? absoluteUrl(entry.permalink, base) : null;
+    if (typeof entry?.name !== 'string' || !url || !Number.isFinite(price) || price <= 0) return [];
+    return [{ name: decodeEntities(entry.name), price, available: entry.is_in_stock !== false, productUrl: url }];
+  });
+}
+
+function collectProducts(value: unknown, found: unknown[] = []): unknown[] {
+  if (!value) return found;
+  if (Array.isArray(value)) {
+    for (const entry of value) collectProducts(entry, found);
+    return found;
+  }
+  if (typeof value !== 'object') return found;
+  const record = value as Record<string, unknown>;
+  const type = record['@type'];
+  const types = Array.isArray(type) ? type : [type];
+  if (types.some((entry) => typeof entry === 'string' && entry.toLocaleLowerCase('en').endsWith('product'))) found.push(record);
+  for (const [key, entry] of Object.entries(record)) {
+    if (key === '@type' || key === 'offers') continue;
+    collectProducts(entry, found);
+  }
+  return found;
+}
+
+/**
+ * Product markup most storefronts publish on their search page (Tiendanube,
+ * Magento, PrestaShop and custom sites). Only products that carry both a name
+ * and a positive price become candidates.
+ */
+export function parseJsonLdProducts(html: string, base: string): Candidate[] {
+  const candidates: Candidate[] = [];
+  const scripts = html.matchAll(/<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi);
+  for (const script of scripts) {
+    let payload: unknown;
+    try {
+      payload = JSON.parse(script[1] ?? '');
+    } catch {
+      continue;
+    }
+    for (const node of collectProducts(payload)) {
+      const product = node as { name?: unknown; url?: unknown; offers?: unknown };
+      const name = typeof product.name === 'string' ? decodeEntities(product.name) : '';
+      if (!name) continue;
+      const offer = (Array.isArray(product.offers) ? product.offers[0] : product.offers) as
+        { price?: unknown; lowPrice?: unknown; url?: unknown; availability?: unknown } | undefined;
+      const price = Number(offer?.price ?? offer?.lowPrice);
+      if (!Number.isFinite(price) || price <= 0) continue;
+      const link = typeof offer?.url === 'string' ? offer.url : typeof product.url === 'string' ? product.url : null;
+      const productUrl = link ? absoluteUrl(link, base) : null;
+      if (!productUrl) continue;
+      const availability = typeof offer?.availability === 'string' ? offer.availability : '';
+      candidates.push({ name, price, available: !/outofstock|soldout|discontinued/i.test(availability), productUrl });
+    }
+  }
+  return candidates;
+}
+
+async function genericCandidates(source: StoreSource, term: string): Promise<Candidate[]> {
+  const host = source.officialHost;
+  const state = genericPlatforms.get(host) ?? { platform: null, attempts: 0 };
+  if (!state.platform && state.attempts >= genericProbeLimit) return [];
+
+  const loaders: Record<GenericPlatform, () => Promise<Candidate[]>> = {
+    vtex: async () => {
+      const url = `${source.base}/api/catalog_system/pub/products/search?ft=${encodeURIComponent(term)}&_from=0&_to=49`;
+      const payload = JSON.parse(await fetchText(url, 'application/json')) as unknown;
+      return vtexCandidatesFromPayload(payload, (link) => absoluteProductUrl(link, source.base));
+    },
+    shopify: async () => {
+      const url = `${source.base}/search/suggest.json?q=${encodeURIComponent(term)}&resources[type]=product&resources[limit]=10`;
+      return parseShopifySuggest(JSON.parse(await fetchText(url, 'application/json')), source.base);
+    },
+    woocommerce: async () => {
+      const url = `${source.base}/wp-json/wc/store/v1/products?search=${encodeURIComponent(term)}&per_page=10`;
+      return parseWooCommerceProducts(JSON.parse(await fetchText(url, 'application/json')), source.base);
+    },
+    'json-ld': async () => {
+      const paths = [
+        `/search?q=${encodeURIComponent(term)}`,
+        `/?s=${encodeURIComponent(term)}&post_type=product`,
+        `/catalogsearch/result/?q=${encodeURIComponent(term)}`,
+      ];
+      for (const path of paths) {
+        const found = parseJsonLdProducts(await fetchText(`${source.base}${path}`, 'text/html'), source.base);
+        if (found.length) return found;
+      }
+      return [];
+    },
+  };
+
+  const order: GenericPlatform[] = state.platform ? [state.platform] : ['vtex', 'shopify', 'woocommerce', 'json-ld'];
+  for (const platform of order) {
+    try {
+      const candidates = await loaders[platform]();
+      if (candidates.length) {
+        genericPlatforms.set(host, { platform, attempts: state.attempts + 1 });
+        return candidates;
+      }
+    } catch (error) {
+      // A bot block is the site's own answer: report it instead of trying the
+      // remaining probes, which would only repeat the same refusal.
+      if (/\b403\b/.test(String(error instanceof Error ? error.message : error))) throw error;
+    }
+  }
+  genericPlatforms.set(host, { platform: state.platform, attempts: state.attempts + 1 });
+  return [];
+}
+
 async function candidatesFor(source: StoreSource, term: string): Promise<Candidate[]> {
   return cached(`${source.label}:${normalize(term)}`, () => {
+    if (source.kind === 'generic') return genericCandidates(source, term);
     if (source.kind === 'gdu') return gduCandidates(source, term);
     return source.kind === 'vtex' ? vtexCandidates(source, term) : vtexIoSearchCandidates(source, term);
   });
+}
+
+/**
+ * The address is typed by the person, so it must not be able to point the
+ * server at its own network: only public HTTPS hosts are read.
+ */
+function isPublicHttpsHost(hostname: string): boolean {
+  const host = hostname.toLocaleLowerCase('en').replace(/\.$/, '');
+  if (!host.includes('.') || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) return false;
+  if (host.startsWith('[') || host.includes(':')) return false;
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!ipv4) return true;
+  const first = Number(ipv4[1]);
+  const second = Number(ipv4[2]);
+  if (first === 0 || first === 10 || first === 127) return false;
+  if (first === 169 && second === 254) return false;
+  if (first === 192 && second === 168) return false;
+  if (first === 172 && second >= 16 && second <= 31) return false;
+  return true;
+}
+
+/** The chains above first, then any https address the person pastes. */
+export function resolveStoreSource(store: string, storeUrl?: string): StoreSource | null {
+  const known = storeSources[store];
+  if (known) return known;
+  if (!storeUrl) return null;
+  try {
+    const url = new URL(storeUrl);
+    if (url.protocol !== 'https:' || !isPublicHttpsHost(url.hostname)) return null;
+    return {
+      label: store.trim() || url.hostname.replace(/^www\./, ''),
+      officialHost: url.hostname,
+      kind: 'generic',
+      base: url.origin,
+    };
+  } catch {
+    return null;
+  }
 }
 
 async function mapLimit<T, R>(values: T[], limit: number, run: (value: T) => Promise<R>): Promise<R[]> {
@@ -368,14 +566,16 @@ const emptyMessage: Record<StoreSource['kind'], string> = {
     'La API pública de Ta-Ta respondió, pero su índice de búsqueda solo contiene una parte mínima del catálogo: devuelve vacío para la mayoría de los básicos. El sitio completo los carga únicamente en el navegador, así que no leemos esos precios.',
   gdu: 'No encontramos estos ingredientes en la búsqueda pública de la tienda.',
   blocked: 'La tienda bloquea las consultas automáticas, así que no podemos leer sus precios publicados.',
+  generic:
+    'No encontramos estos ingredientes en la búsqueda pública de la tienda. Revisá que la dirección sea la oficial y que el sitio publique el precio de sus productos.',
 };
 
 /**
  * Reads the published price of every requested item from one store.
  * Items the store does not publish are listed in `notFound` instead of guessed.
  */
-export async function searchStorePrices(store: string, items: PriceItemRequest[]): Promise<StorePriceResult> {
-  const source = storeSources[store];
+export async function searchStorePrices(store: string, items: PriceItemRequest[], storeUrl?: string): Promise<StorePriceResult> {
+  const source = resolveStoreSource(store, storeUrl);
   const observedAt = new Date().toISOString();
   if (!source) {
     return {
@@ -400,8 +600,10 @@ export async function searchStorePrices(store: string, items: PriceItemRequest[]
   }
 
   // One keyword page per term is enough for Disco/Devoto; the catalogue APIs
-  // of El Dorado and Ta-Ta tolerate a bit more concurrency.
-  const perItem = await mapLimit(items, 4, async (item) => {
+  // of El Dorado and Ta-Ta tolerate a bit more concurrency. A store the person
+  // named gets less: its site is not prepared to be read in parallel.
+  const failures: string[] = [];
+  const perItem = await mapLimit(items, source.kind === 'generic' ? 3 : 4, async (item) => {
     const itemTokens = tokensOf(item.name);
     // The store search is only a way to reach candidate products: every
     // candidate still has to contain all the item's words, so trying a second,
@@ -416,6 +618,7 @@ export async function searchStorePrices(store: string, items: PriceItemRequest[]
         if (usable.length) return { item, candidates: usable };
       } catch (error) {
         // A store hiccup for one term must not fail the whole quote.
+        failures.push(String(error instanceof Error ? error.message : error));
         console.warn('[price-provider] term failed', store, term, String(error));
       }
     }
@@ -443,6 +646,30 @@ export async function searchStorePrices(store: string, items: PriceItemRequest[]
         productUrl: candidate.productUrl,
         observedAt,
       });
+    }
+  }
+
+  if (source.kind === 'generic') {
+    const blocked = products.length === 0 && failures.length > 0 && failures.every((failure) => /\b403\b/.test(failure));
+    if (blocked) {
+      return {
+        store: source.label,
+        status: 'blocked',
+        message: `${source.label} responde a las consultas automáticas con un bloqueo (HTTP 403) en sus páginas públicas, así que no leemos sus precios ni intentamos evadir esa protección.`,
+        observedAt,
+        products: [],
+        notFound: items.map((item) => item.key),
+      };
+    }
+    if (products.length === 0 && failures.length > 0) {
+      return {
+        store: source.label,
+        status: 'ok',
+        message: `No pudimos leer la búsqueda pública de ${source.label}. Puede que publique los precios solo dentro del carrito o que arme el catálogo únicamente en el navegador.`,
+        observedAt,
+        products,
+        notFound,
+      };
     }
   }
 

@@ -24,6 +24,7 @@ router.get("/prices/stores", (_req, res) => {
 
 router.post("/prices", async (req, res) => {
   const store = typeof req.body?.store === "string" ? req.body.store.trim() : "";
+  const storeUrl = typeof req.body?.storeUrl === "string" ? req.body.storeUrl.trim() : "";
   const items = readItems(req.body?.items);
   if (!store || items.length === 0) {
     res.status(400).json({ error: "Se requiere la tienda y al menos un producto de la lista." });
@@ -31,7 +32,7 @@ router.post("/prices", async (req, res) => {
   }
 
   try {
-    const result = await searchStorePrices(store, items);
+    const result = await searchStorePrices(store, items, storeUrl || undefined);
     res.json(result);
   } catch (error) {
     req.log?.error({ err: error }, "price search failed");
