@@ -72,14 +72,14 @@ function normalize(value: string): string {
   return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLocaleLowerCase('es-UY');
 }
 
-function toBaseQuantity(quantity: number, unit: string): { quantity: number; family: string } | null {
+export function toBaseQuantity(quantity: number, unit: string): { quantity: number; family: string } | null {
   const normalizedUnit = normalize(unit).replace(/\.$/, '');
   const conversion = unitFamilies[normalizedUnit];
   if (!conversion || !Number.isFinite(quantity) || quantity <= 0) return null;
   return { quantity: quantity * conversion.multiplier, family: conversion.family };
 }
 
-function toBaseRequirement(amounts: ShoppingRequirement['amounts']): { quantity: number; family: string } | null {
+export function toBaseRequirement(amounts: ShoppingRequirement['amounts']): { quantity: number; family: string } | null {
   if (amounts.length === 0) return null;
   let family: string | null = null;
   let quantity = 0;

@@ -27,11 +27,17 @@ de consulta.
 | Devoto | página de búsqueda pública (tarjetas con precio) | 33–34 con precio |
 | Ta-Ta | API de Intelligent Search (`tatauy`) | 0–2: su índice público solo tiene una parte mínima del catálogo |
 | Tienda Inglesa | — | 0: desafío anti-bots HTTP 403 en todas sus páginas públicas |
-| Otra tienda (cualquier dirección HTTPS) | la propia web de la tienda: API de catálogo VTEX, API de búsqueda de Shopify, API de tienda de WooCommerce o los productos publicados como datos estructurados (JSON-LD) en su buscador | depende del sitio: se leen los precios que publica; si los dibuja solo en el navegador o bloquea las consultas, la lista lo dice y no se estima nada |
+| Otra tienda (cualquier dirección HTTPS) | la propia web de la tienda: API de catálogo VTEX, API de búsqueda de Shopify, API de tienda de WooCommerce o los productos publicados como datos estructurados (JSON-LD) en su buscador | depende del sitio: se leen los precios que publica; si los dibuja solo en el navegador o bloquea las consultas, la lista lo dice y completa ese ingrediente con precio proyectado marcado como tal |
 
-No se estiman precios, no se evaden bloqueos y no se marca un artículo como
-disponible sin una respuesta reciente de la fuente oficial. Si falta un
-ingrediente, el total queda en **“No disponible”**.
+No se evaden bloqueos y no se marca un artículo como disponible sin una
+respuesta reciente de la fuente oficial. El precio publicado nunca se reemplaza
+por una estimación: cuando la tienda no responde por un ingrediente en ese
+momento, la interfaz completa la lista con un **precio proyectado**, en otro
+color, con la etiqueta «Precio proyectado» y la aclaración de que no es el
+precio de la tienda. La proyección usa una lista de precios de referencia de
+Montevideo (`artifacts/simplia-comidas/src/lib/projected-prices.ts`) y los
+totales que la incluyen se muestran en ámbar, nunca con el color de un precio
+publicado.
 
 Para una tienda que no es una de las cadenas, el lector prueba en orden la API
 de catálogo VTEX, la API de búsqueda de Shopify, la API de tienda de

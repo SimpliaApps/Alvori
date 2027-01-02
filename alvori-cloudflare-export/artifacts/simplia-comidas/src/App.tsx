@@ -15,8 +15,10 @@ import {
   generateWeeklyPlan, requestedFoodCoverage, type Recipe, type RequestedFood, type ShoppingItem,
 } from '@/lib/meal-planning';
 import { shoppingItemsToRequirements } from '@/lib/pricing-engine';
+import { projectShoppingCost, type ProjectedCost } from '@/lib/projected-prices';
+import { PriceAvailability, PriceBanner, PriceLine } from '@/components/price-summary';
 import {
-  emptyLookup, formatObservedAt, formatPackage, formatPrice, lookupStorePrices, type PriceLookup,
+  emptyLookup, formatPrice, lookupStorePrices, type PriceLookup,
 } from '@/lib/store-prices';
 
 const queryClient = new QueryClient();
@@ -439,7 +441,7 @@ function Home() {
                 <div className="rounded-[20px] border border-[#e8cdb9] bg-[#fbf1df] p-5">
                   <div className="mono-label text-[10px] font-bold uppercase tracking-[.05em] text-[#9a654d]">Precios publicados</div>
                   <p className="serif mt-2 text-[20px] leading-tight text-[#314c3d]">El total sale de la web de la tienda.</p>
-                  <p className="mt-2 text-xs leading-5 text-[#756b5b]">Leemos el precio publicado de cada producto y enlazamos su página oficial con la fecha de la consulta.</p>
+                  <p className="mt-2 text-xs leading-5 text-[#756b5b]">Leemos el precio publicado de cada producto y enlazamos su página oficial con la fecha de la consulta. Si la tienda no responde por un ingrediente justo ahora, ese monto se muestra proyectado y en otro color.</p>
                 </div>
                 <p className="px-1 text-[10px] leading-4 text-[#879185]">Tus preferencias y avances se guardan solo en este navegador; no se envían a una base de datos.</p>
               </aside>
@@ -478,77 +480,6 @@ function ChipGroup({ title, options, selected, onToggle, testPrefix }: { title: 
   );
 }
 
-function priceNotice(lookup: PriceLookup | null, loading: boolean, store: string): { tone: 'wait' | 'good' | 'warn' | 'bad'; text: string } {
-  if (loading) return { tone: 'wait', text: `Consultando los precios que ${store} publica en su web…` };
-  if (!lookup) return { tone: 'warn', text: 'Todavía no consultamos precios para esta tienda.' };
-  if (lookup.status !== 'ok') {
-    return { tone: 'bad', text: lookup.message ?? 'No pudimos leer los precios publicados de la tienda.' };
-  }
-  const quote = lookup.quote;
-  if (!quote) return { tone: 'bad', text: 'No pudimos leer los precios publicados de la tienda.' };
-  if (quote.complete) {
-    return { tone: 'good', text: `Precios publicados leídos de ${store} el ${formatObservedAt(lookup.observedAt)}. El total de caja incluye envases completos.` };
-  }
-  // When the store answers but matches nothing, the provider's own explanation of
-  // the obstacle (a partial index, for instance) is what the person needs to read.
-  if (!quote.lines.length && lookup.message) return { tone: 'warn', text: lookup.message };
-  const total = quote.lines.length + quote.missingIngredients.length;
-  return {
-    tone: 'warn',
-    text: `Encontramos ${quote.lines.length} de ${total} ingredientes con precio publicado en ${store}. Sin datos completos no calculamos totales.`,
-  };
-}
-
-function PriceBanner({ lookup, loading, store }: { lookup: PriceLookup | null; loading: boolean; store: string }) {
-  const notice = priceNotice(lookup, loading, store);
-  const palette = notice.tone === 'good'
-    ? 'border-[#cfe0cc] bg-[#eef4ea] text-[#44634a]'
-    : notice.tone === 'wait'
-      ? 'border-[#d9ddd2] bg-[#f4f3ec] text-[#6b7a6d]'
-      : notice.tone === 'warn'
-        ? 'border-[#ecd9b7] bg-[#fff8e9] text-[#74674f]'
-        : 'border-[#f0cbbd] bg-[#fbebe4] text-[#8c4f3b]';
-  return (
-    <div role="status" className={`mb-5 flex items-start gap-3 rounded-2xl border px-4 py-3.5 text-[12px] leading-5 ${palette}`}>
-      <CircleHelp size={17} className="mt-0.5 shrink-0" />
-      <p>{notice.text}</p>
-    </div>
-  );
-}
-
-function PriceAvailability({ lookup, loading, store }: { lookup: PriceLookup | null; loading: boolean; store: string }) {
-  const quote = lookup?.quote ?? null;
-  const complete = Boolean(quote?.complete);
-  const missing = quote?.missingIngredients ?? [];
-  return (
-    <section className="mb-6 grid gap-3 sm:grid-cols-2" aria-label="Estado de precios">
-      <div className="rounded-[17px] border border-[#e2e1d7] bg-[#f8f7f0] p-4">
-        <span className="block text-[10px] font-bold uppercase tracking-[.1em] text-[#879185]">Valor de ingredientes consumidos</span>
-        <span className="serif mt-2 block text-[23px] text-[#3e5946]">
-          {complete && quote?.consumedTotal !== null && quote?.consumedTotal !== undefined ? formatPrice(quote.consumedTotal) : 'No disponible'}
-        </span>
-        <span className="mt-1 block text-[11px] leading-4 text-[#7b887e]">Lo que se usa en las recetas del menú.</span>
-      </div>
-      <div className="rounded-[17px] border border-[#e8cdb9] bg-[#fbf1df] p-4">
-        <span className="block text-[10px] font-bold uppercase tracking-[.1em] text-[#9a654d]">Total a pagar en caja</span>
-        <span className="serif mt-2 block text-[23px] text-[#76503e]">
-          {complete && quote?.checkoutTotal !== null && quote?.checkoutTotal !== undefined ? formatPrice(quote.checkoutTotal) : 'No disponible'}
-        </span>
-        <span className="mt-1 block text-[11px] leading-4 text-[#756b5b]">Incluye envases completos de cada producto encontrado.</span>
-      </div>
-      <p className="text-[11px] leading-5 text-[#7c877d] sm:col-span-2">
-        {loading
-          ? `Consultando el catálogo publicado por ${store}.`
-          : complete
-            ? `Precios publicados en ${store} el ${formatObservedAt(lookup?.observedAt ?? null)}. Cada producto de la lista enlaza a su página oficial.`
-            : missing.length
-              ? `Sin precio publicado en ${store}: ${missing.slice(0, 8).join(' · ')}${missing.length > 8 ? ` y ${missing.length - 8} más` : ''}. No estimamos esos montos.`
-              : 'Ambas cifras requieren precios publicados de la tienda. No estimamos montos ni confirmamos que el presupuesto alcance.'}
-      </p>
-    </section>
-  );
-}
-
 function PlanView({
   prefs, weeklyPlan, shoppingItems, checked, progress, checkedOnly, priceLookup, priceLoading,
   onToggleItem, onToggleCheckedOnly, onRecipeClick, onBack, onRegenerate,
@@ -571,6 +502,12 @@ function PlanView({
   const caloriesPerPerson = Math.round(averageNutrition.calories / daysWithMeals);
   const proteinPerPerson = Math.round(averageNutrition.protein / daysWithMeals);
   const wantedFoods = requestedFoodCoverage(weeklyPlan, prefs.mustInclude ?? []);
+  // The list never stays without a number: published prices win, and whatever the
+  // store did not answer for is completed with a clearly labelled projection.
+  const projection = useMemo(
+    () => projectShoppingCost({ requirements: shoppingItemsToRequirements(shoppingItems), quote: priceLookup?.quote ?? null }),
+    [shoppingItems, priceLookup],
+  );
 
   return (
     <section className="mx-auto max-w-[1020px] pt-8 md:pt-12">
@@ -583,8 +520,8 @@ function PlanView({
         </div>
         <button onClick={onRegenerate} className="pressable inline-flex h-11 items-center justify-center gap-2 self-start rounded-xl border border-[#d9ddd2] bg-[#fbfaf5] px-4 text-sm font-semibold text-[#506657] hover:bg-[#eff1e9] sm:self-auto" data-testid="button-regenerate-plan"><RotateCcw size={15} /> Probar otro plan</button>
       </div>
-      <PriceBanner lookup={priceLookup} loading={priceLoading} store={selectedStoreLabel(prefs) || 'la tienda'} />
-      <PriceAvailability lookup={priceLookup} loading={priceLoading} store={selectedStoreLabel(prefs) || 'la tienda'} />
+      <PriceBanner lookup={priceLookup} loading={priceLoading} store={selectedStoreLabel(prefs) || 'la tienda'} projection={projection} />
+      <PriceAvailability lookup={priceLookup} loading={priceLoading} store={selectedStoreLabel(prefs) || 'la tienda'} projection={projection} />
       {wantedFoods.length > 0 && (
         <section className="mb-5 rounded-[17px] border border-[#e2e1d7] bg-[#f8f7f0] p-4" aria-label="Alimentos que pediste">
           <span className="block text-[10px] font-bold uppercase tracking-[.1em] text-[#879185]">Lo que pediste que esté</span>
@@ -650,7 +587,7 @@ function PlanView({
           </aside>
         </div>
       ) : (
-        <ShoppingList items={visibleItems} checked={checked} progress={progress} total={shoppingItems.length} checkedOnly={checkedOnly} lookup={priceLookup} priceLoading={priceLoading} onToggle={onToggleItem} onToggleCheckedOnly={onToggleCheckedOnly} />
+        <ShoppingList items={visibleItems} checked={checked} progress={progress} total={shoppingItems.length} checkedOnly={checkedOnly} lookup={priceLookup} priceLoading={priceLoading} projection={projection} onToggle={onToggleItem} onToggleCheckedOnly={onToggleCheckedOnly} />
       )}
       <div className="mt-8 flex justify-center">
         <button onClick={onBack} className="inline-flex items-center gap-2 rounded-xl px-4 py-3 text-sm font-semibold text-[#617469] hover:bg-[#e9e9df]" data-testid="button-edit-preferences"><ArrowLeft size={15} /> Ajustar preferencias</button>
@@ -676,21 +613,6 @@ function RecipeTile({ recipe, mealLabel, onClick }: { recipe: Recipe; mealLabel:
   );
 }
 
-function PriceLine({ item, lookup, loading }: { item: ShoppingItem; lookup: PriceLookup | null; loading: boolean }) {
-  if (loading) return <p className="pl-9 pb-2 text-[11px] leading-4 text-[#98a096]">Buscando precio publicado…</p>;
-  if (!lookup || lookup.status !== 'ok') return null;
-  const line = lookup.linesByIngredient[item.id];
-  if (!line) return <p className="pl-9 pb-2 text-[11px] leading-4 text-[#a4805f]">Sin precio publicado en {lookup.store}</p>;
-  return (
-    <p className="pl-9 pb-2 text-[11px] leading-4 text-[#7b887e]">
-      <a href={line.productUrl} target="_blank" rel="noreferrer" className="font-semibold text-[#3f6b4d] underline decoration-[#c3d2c2] underline-offset-2 hover:text-[#254c3b]" data-testid={`link-product-${item.id.replaceAll(' ', '-')}`}>{line.productName}</a>
-      {' · '}{formatPrice(line.unitPrice)} ({formatPackage(line.packageQuantity, line.unit)})
-      {' · '}{line.packages} {line.packages === 1 ? 'envase' : 'envases'} = {formatPrice(line.checkoutCost)}
-      {' · '}{lookup.store}, {formatObservedAt(line.observedAt)}
-    </p>
-  );
-}
-
 function ShoppingSummary({ total, checked, progress, onOpen }: { total: number; checked: number; progress: number; onOpen: () => void }) {
   return <button onClick={onOpen} className="w-full rounded-[20px] bg-[#254c3b] p-5 text-left text-[#f5f0e4] transition hover:bg-[#2d5944]" data-testid="button-open-list-summary">
     <div className="flex items-center justify-between"><span className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-[.12em] text-[#d4ddcf]"><ShoppingBasket size={15} /> Tu lista</span><ArrowRight size={16} /></div>
@@ -700,7 +622,7 @@ function ShoppingSummary({ total, checked, progress, onOpen }: { total: number; 
   </button>;
 }
 
-function ShoppingList({ items, checked, progress, total, checkedOnly, lookup, priceLoading, onToggle, onToggleCheckedOnly }: { items: ShoppingItem[]; checked: string[]; progress: number; total: number; checkedOnly: boolean; lookup: PriceLookup | null; priceLoading: boolean; onToggle: (id: string) => void; onToggleCheckedOnly: () => void }) {
+function ShoppingList({ items, checked, progress, total, checkedOnly, lookup, priceLoading, projection, onToggle, onToggleCheckedOnly }: { items: ShoppingItem[]; checked: string[]; progress: number; total: number; checkedOnly: boolean; lookup: PriceLookup | null; priceLoading: boolean; projection: ProjectedCost; onToggle: (id: string) => void; onToggleCheckedOnly: () => void }) {
   const sections = ['Verdulería', 'Almacén', 'Frescos y otros'].map((name) => ({
     name,
     items: items.filter((item) => item.category === name),
@@ -737,7 +659,7 @@ function ShoppingList({ items, checked, progress, total, checkedOnly, lookup, pr
                       <span aria-hidden="true" className={`grid h-[19px] w-[19px] shrink-0 place-items-center rounded-[6px] border ${isChecked ? 'border-[#527557] bg-[#527557] text-white' : 'border-[#bbc3b7] bg-[#fbfaf5]'}`}>{isChecked && <Check size={13} strokeWidth={2.8} />}</span>
                       <span className={`text-sm capitalize ${isChecked ? 'text-[#88958a] line-through' : 'text-[#526657]'}`}>{item.label}</span>
                     </label>
-                    <PriceLine item={item} lookup={lookup} loading={priceLoading} />
+                    <PriceLine item={item} lookup={lookup} loading={priceLoading} projection={projection} />
                   </li>;
                 })}
               </ul>
@@ -755,7 +677,7 @@ function ShoppingList({ items, checked, progress, total, checkedOnly, lookup, pr
         </div>
         <div className="rounded-[20px] border border-[#ecd9b7] bg-[#fff8e9] p-5 text-[#74674f]">
           <div className="flex items-center gap-2 text-[#9e7845]"><CircleHelp size={16} /><span className="text-[11px] font-bold uppercase tracking-[.11em]">Sobre esta lista</span></div>
-          <p className="mt-3 text-xs leading-5">Las cantidades son orientativas para las recetas. Los precios salen de la web oficial de la tienda elegida y pueden cambiar.</p>
+          <p className="mt-3 text-xs leading-5">Las cantidades son orientativas para las recetas. Los precios salen de la web oficial de la tienda elegida y pueden cambiar. Los montos marcados como «proyectado» no son de la tienda: la tienda no respondió por ese ingrediente en ese momento y usamos precios de referencia.</p>
         </div>
       </aside>
     </div>
