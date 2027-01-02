@@ -14,6 +14,11 @@ export type Recipe = {
   requiredEquipment?: string[];
 };
 
+export type RequestedFood = {
+  name: string;
+  days: number;
+};
+
 export type PlanPreferences = {
   people: number;
   days: number;
@@ -25,6 +30,7 @@ export type PlanPreferences = {
   calories: string;
   protein: string;
   equipment: string[];
+  mustInclude?: RequestedFood[];
 };
 
 export type ShoppingItem = {
@@ -151,6 +157,54 @@ function recipeText(recipe: Recipe): string {
   return normalize(`${recipe.name} ${recipe.ingredients.map((item) => item.split(' · ')[0]).join(' ')}`);
 }
 
+// The person names a food in their own words ("pollo", "tomates"), so matching
+// has to ignore accents, word endings and partial hits such as "sal" in "salsa".
+function foodMatcher(food: string): RegExp | null {
+  const term = normalize(food.trim()).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (!term) return null;
+  return new RegExp(`(^|[^a-z0-9])${term}(s|es)?([^a-z0-9]|$)`);
+}
+
+export function recipeMatchesFood(recipe: Recipe, food: string): boolean {
+  const matcher = foodMatcher(food);
+  return matcher ? matcher.test(recipeText(recipe)) : false;
+}
+
+// Spreads the requested days over the week instead of stacking them at the start,
+// and skips days that already hold as many foods as the day has meal moments.
+function planRequestedDays(requests: RequestedFood[], totalDays: number, momentsPerDay: number): string[][] {
+  const perDay: string[][] = Array.from({ length: totalDays }, () => []);
+  const capacity = Math.max(momentsPerDay, 1);
+  requests.forEach((request, requestIndex) => {
+    const food = normalize(request.name.trim());
+    if (!food) return;
+    const wanted = Math.max(1, Math.min(Math.round(request.days), totalDays));
+    let placed = 0;
+    for (let step = 0; step < wanted && placed < wanted; step += 1) {
+      const dayIndex = (Math.round((step * totalDays) / wanted) + requestIndex) % totalDays;
+      if (perDay[dayIndex].length >= capacity || perDay[dayIndex].includes(food)) continue;
+      perDay[dayIndex].push(food);
+      placed += 1;
+    }
+    for (let dayIndex = 0; dayIndex < totalDays && placed < wanted; dayIndex += 1) {
+      if (perDay[dayIndex].length >= capacity || perDay[dayIndex].includes(food)) continue;
+      perDay[dayIndex].push(food);
+      placed += 1;
+    }
+  });
+  return perDay;
+}
+
+export function requestedFoodCoverage(plan: (Recipe | null)[][], requests: RequestedFood[] = []) {
+  return requests
+    .filter((request) => request.name.trim().length > 0)
+    .map((request) => ({
+      name: request.name.trim(),
+      requested: Math.max(1, Math.min(Math.round(request.days), plan.length)),
+      covered: plan.filter((day) => day.some((recipe) => recipe !== null && recipeMatchesFood(recipe, request.name))).length,
+    }));
+}
+
 export function recipeFits(recipe: Recipe, preferences: PlanPreferences): boolean {
   const text = recipeText(recipe);
   const restrictions = preferences.restrictions.filter((item) => item !== 'Sin restricciones' && item !== 'Alta en proteína');
@@ -187,16 +241,25 @@ function preferenceScore(recipe: Recipe, preferences: PlanPreferences, useCount:
 export function generateWeeklyPlan(preferences: PlanPreferences, variation = 0): (Recipe | null)[][] {
   const moments = preferences.moments.length ? preferences.moments : ['Almuerzo'];
   const used = new Map<string, number>();
-  return Array.from({ length: preferences.days }, (_, dayIndex) =>
-    moments.map((moment) => {
+  const requestedDays = planRequestedDays(preferences.mustInclude ?? [], preferences.days, moments.length);
+  return Array.from({ length: preferences.days }, (_, dayIndex) => {
+    // Foods still waiting for a spot on this day, in the order they were asked for.
+    const pending = [...(requestedDays[dayIndex] ?? [])];
+    return moments.map((moment) => {
       const candidates = recipes
         .filter((recipe) => recipe.mealMoments.includes(moment) && recipeFits(recipe, preferences))
         .sort((a, b) => preferenceScore(b, preferences, used.get(b.name) ?? 0, dayIndex, variation) - preferenceScore(a, preferences, used.get(a.name) ?? 0, dayIndex, variation));
-      const selected = candidates[0] ?? null;
-      if (selected) used.set(selected.name, (used.get(selected.name) ?? 0) + 1);
+      const requested = pending.find((food) => candidates.some((recipe) => recipeMatchesFood(recipe, food)));
+      const selected = (requested ? candidates.find((recipe) => recipeMatchesFood(recipe, requested)) : candidates[0]) ?? null;
+      if (selected) {
+        used.set(selected.name, (used.get(selected.name) ?? 0) + 1);
+        for (let index = pending.length - 1; index >= 0; index -= 1) {
+          if (recipeMatchesFood(selected, pending[index])) pending.splice(index, 1);
+        }
+      }
       return selected;
-    }),
-  );
+    });
+  });
 }
 
 const fractionValues: Record<string, number> = { '½': 0.5, '¼': 0.25, '¾': 0.75, '⅓': 1 / 3, '⅔': 2 / 3 };
